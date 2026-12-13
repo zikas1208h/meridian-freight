@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MERIDIAN // FREIGHT — Real-Time Fleet Dispatch &amp; Spot-Pricing Engine</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="v2-shell">
+    <!-- Slim Glassmorphic Top Command Bar -->
+    <header class="v2-topbar">
+      <div class="v2-brand">
+        <div class="v2-logo">M</div>
+        <div class="v2-wordmark">
+          <span class="wm-main">MERIDIAN <span class="wm-slash">//</span> FREIGHT</span>
+          <span class="wm-tag">SPATIAL DISPATCH CONTROL TOWER</span>
+        </div>
+      </div>
+
+      <!-- Segmented Corridor Switcher -->
+      <nav class="v2-corridors" id="marketTabs">
+        <button class="corridor-pill active" data-symbol-id="0">
+          <div class="cp-head">
+            <span class="cp-code">CAI → ALX</span>
+            <span class="cp-rate mono" id="tabRate0">$420</span>
+          </div>
+          <div class="cp-sub mono" id="tabPerKm0">$1.91/km • 40ft</div>
+        </button>
+        <button class="corridor-pill" data-symbol-id="1">
+          <div class="cp-head">
+            <span class="cp-code">RUH → JED</span>
+            <span class="cp-rate mono" id="tabRate1">$1,480</span>
+          </div>
+          <div class="cp-sub mono" id="tabPerKm1">$1.56/km • Reefer</div>
+        </button>
+        <button class="corridor-pill" data-symbol-id="2">
+          <div class="cp-head">
+            <span class="cp-code">DXB → DAM</span>
+            <span class="cp-rate mono" id="tabRate2">$1,260</span>
+          </div>
+          <div class="cp-sub mono" id="tabPerKm2">$1.47/km • Flatbed</div>
+        </button>
+      </nav>
+
+      <!-- Status, Quick Guide & Chaos Controls -->
+      <div class="v2-actions">
+        <div class="status-chip online" id="engineStatusBadge">
+          <span class="pulse-dot"></span>
+          <span id="engineStatusText">ONLINE</span>
+        </div>
+
+        <div class="seq-chip mono" title="Monotonic Sequence & Canonical SHA-256">
+          <span class="seq-lbl">SEQ</span>
+          <span id="hdrSeq">0</span>
+          <span class="seq-sep">•</span>
+          <span id="hdrHash" class="hash-mini">--------</span>
+        </div>
+
+        <button type="button" class="pill-btn ghost-link" id="btnOpenGuide" title="How to operate this live control tower">
+          ? Quick Guide
+        </button>
+
+        <div class="chaos-group">
+          <button class="pill-btn danger-primary" id="btnKillAndReplay" title="OS SIGKILL + Automatic WAL Replay">
+            ⚡ Kill &amp; Replay WAL
+          </button>
+          <button class="pill-btn danger-soft" id="btnKillOnly">Kill</button>
+          <button class="pill-btn success-soft" id="btnRecoverOnly" disabled>Replay</button>
+          <button class="pill-btn neutral" id="btnTakeSnapshot" title="Write atomic CRC32 binary snapshot & compact WAL">Snap</button>
+          <button class="pill-btn neutral" id="btnResetWal">Reset</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Primary Asymmetric Spatial Grid -->
+    <main class="v2-grid">
+      <!-- LEFT / CENTER STAGE -->
+      <section class="v2-stage">
+        <!-- Hero Mapbox-Style Spatial Map Card -->
+        <div class="glass-card hero-map-card">
+          <canvas id="corridorMapCanvas"></canvas>
+
+          <!-- Floating Top Glass KPI Dock -->
+          <div class="map-kpi-dock">
+            <div class="mkpi">
+              <span class="mkpi-lbl">SPOT RATE</span>
+              <span class="mkpi-val mono" id="kpiSpotRate">--</span>
+            </div>
+            <div class="mkpi-div"></div>
+            <div class="mkpi">
+              <span class="mkpi-lbl">RATE / KM</span>
+              <span class="mkpi-val mono" id="kpiRatePerKm">--</span>
+            </div>
+            <div class="mkpi-div"></div>
+            <div class="mkpi">
+              <span class="mkpi-lbl">SPREAD</span>
+              <span class="mkpi-val mono" id="kpiSpread">--</span>
+            </div>
+            <div class="mkpi-div"></div>
+            <div class="mkpi">
+              <span class="mkpi-lbl">THROUGHPUT</span>
+              <span class="mkpi-val accent mono" id="kpiThroughput">0 ops/s</span>
+            </div>
+            <div class="mkpi-div"></div>
+            <div class="mkpi">
+              <span class="mkpi-lbl">p99 LATENCY</span>
+              <span class="mkpi-val emerald mono" id="kpiP99">0 µs</span>
+            </div>
+          </div>
+
+          <!-- Floating Top-Right Map Camera Controls -->
+          <div class="map-cam-controls">
+            <button type="button" class="cam-btn active" id="btnMapOverview" title="Fit all MENA corridors">All MENA</button>
+            <button type="button" class="cam-btn" id="btnMapFocus" title="Zoom to selected freight corridor">Focus Lane</button>
+            <div class="cam-zoom-pair">
+              <button type="button" class="cam-btn sq" id="btnMapZoomIn" title="Zoom in">+</button>
+              <button type="button" class="cam-btn sq" id="btnMapZoomOut" title="Zoom out">−</button>
+            </div>
+          </div>
+
+          <!-- Floating Bottom-Left Active Lane Badge -->
+          <div class="map-lane-hud">
+            <div class="lane-title">
+              <span class="lane-dot"></span>
+              <span id="hudLaneTitle">CAI → ALX • 40ft Dry Container</span>
+            </div>
+            <div class="lane-sub mono" id="hudLaneMeta">220 km • Dispatched: 0 loads • En-route: 0</div>
+            <div class="lane-feed mono" id="hudLastDispatch">Monitoring MENA corridor liquidity…</div>
+          </div>
+
+          <!-- Floating Race Result Popover -->
+          <div class="race-popover hidden" id="racePopover">
+            <div class="rp-head">
+              <span>⚔ RB-TREE + DLL vs. NAIVE ARRAY</span>
+              <button type="button" class="rp-close" id="btnCloseRace">✕</button>
+            </div>
+            <div class="rp-row">
+              <span>Custom Engine</span>
+              <span class="mono emerald" id="raceCustomLabel">--</span>
+            </div>
+            <div class="rp-track"><div class="rp-bar fast" id="raceCustomBar" style="width:0%"></div></div>
+            <div class="rp-row">
+              <span>Naive Sorted Array</span>
+              <span class="mono warn" id="raceNaiveLabel">--</span>
+            </div>
+            <div class="rp-track"><div class="rp-bar slow" id="raceNaiveBar" style="width:0%"></div></div>
+            <div class="rp-foot mono" id="raceSummary">--</div>
+          </div>
+
+          <!-- Floating Bottom-Right Stress & Chaos Dock -->
+          <div class="map-stress-dock">
+            <label class="sim-pill" title="Toggle live simulated shipper/carrier traffic">
+              <input type="checkbox" id="toggleSim" checked />
+              <span class="sim-indicator"></span>
+              <span>Sim</span>
+            </label>
+            <button class="dock-btn" id="btnBurst10k">⚡ 10k Burst</button>
+            <button class="dock-btn" id="btnBurst25k">🔥 25k Burst</button>
+            <button class="dock-btn cyan" id="btnNaiveRace">⚔ Naive Race</button>
+          </div>
+          <div class="burst-toast hidden mono" id="burstResult"></div>
+        </div>
+
+        <!-- Lower Visual Analytics Row -->
+        <div class="v2-analytics-row">
+          <div class="glass-card chart-box">
+            <div class="card-head">
+              <span>SPOT-RATE DEPTH CURVE</span>
+              <span class="mono muted" id="depthHoverReadout">Hover curve to inspect liquidity</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="depthCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="glass-card chart-box">
+            <div class="card-head">
+              <span>CORRIDOR SPOT RATE &amp; VOLUME</span>
+              <span class="mono muted" id="tradeChartReadout">Real-time matched truckloads</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="tradeCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COMMAND RAIL (390px) -->
+      <aside class="v2-rail">
+        <!-- Top Half: Crisp L2 Spot Rate Ladder -->
+        <div class="glass-card ladder-card">
+          <div class="card-head">
+            <span>L2 SPOT RATE LADDER</span>
+            <span class="mono muted" id="ladderBboBadge">Click row to quote</span>
+          </div>
+
+          <div class="ladder-cols mono">
+            <span>$/LOAD</span>
+            <span>$/KM</span>
+            <span>TRUCKS</span>
+            <span>CUM</span>
+          </div>
+
+          <div class="ladder-asks" id="ladderAsks"></div>
+
+          <div class="ladder-spread-pill mono">
+            <span id="ladderSpreadText">SPREAD: --</span>
+            <span id="ladderMidText">MID: --</span>
+          </div>
+
+          <div class="ladder-bids" id="ladderBids"></div>
+        </div>
+
+        <!-- Bottom Half: Clean 3-Tab Drawer -->
+        <div class="glass-card drawer-card">
+          <div class="drawer-tabs" id="drawerTabs">
+            <button class="dtab active" data-tab="tender">Tender</button>
+            <button class="dtab" data-tab="dispatches">Dispatches <span class="dtab-badge mono" id="tradeCountTag">0</span></button>
+            <button class="dtab" data-tab="engine">Engine</button>
+          </div>
+
+          <!-- TAB 1: TENDER DESK -->
+          <div class="drawer-pane active" id="pane-tender">
+            <form id="orderForm" class="tender-form">
+              <div class="seg-side">
+                <button type="button" class="seg-btn buy active" data-side="0">POST LOAD (BID)</button>
+                <button type="button" class="seg-btn sell" data-side="1">POST TRUCK (ASK)</button>
+              </div>
+
+              <div class="exec-chips" id="execChips">
+                <button type="button" class="echip active" data-type="0" title="Open Tender (GTC)">LIMIT</button>
+                <button type="button" class="echip" data-type="1" title="Instant Dispatch">MARKET</button>
+                <button type="button" class="echip" data-type="2" title="Immediate or Cancel">IOC</button>
+                <button type="button" class="echip" data-type="3" title="Full Convoy Only">FOK</button>
+                <button type="button" class="echip" data-type="4" title="Maker Quote Only">POST-ONLY</button>
+              </div>
+
+              <div class="inputs-pair">
+                <div class="field-box">
+                  <div class="fb-head">
+                    <span>RATE (USD)</span>
+                    <span class="mono cyan" id="tenderRatePerKm">--/km</span>
+                  </div>
+                  <div class="fb-ctrl">
+                    <input type="number" id="orderPrice" step="0.50" min="1" required />
+                    <button type="button" class="chip-act" id="btnUseMid">MID</button>
+                  </div>
+                </div>
+
+                <div class="field-box">
+                  <div class="fb-head">
+                    <span>FLEET (<span id="qtyUnitLabel">Truck</span>s)</span>
+                  </div>
+                  <div class="fb-ctrl">
+                    <input type="number" id="orderQty" step="1" min="1" value="4" required />
+                    <button type="button" class="chip-act" data-qty-preset="5">5</button>
+                    <button type="button" class="chip-act" data-qty-preset="15">15</button>
+                  </div>
+                </div>
+              </div>
+
+              <button type="submit" class="cta-submit buy" id="btnSubmitOrder">
+                POST LOAD BID (LIMIT)
+              </button>
+              <div class="tender-feedback mono" id="orderFeedback">Ready for tender submission.</div>
+            </form>
+
+            <div class="active-tenders-head">
+              <span>MY ACTIVE DESK TENDERS (#9001)</span>
+              <span class="mono badge-sm" id="myOrderCount">0</span>
+            </div>
+            <div class="active-tenders-list">
+              <table class="v2-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Role</th>
+                    <th>Rate</th>
+                    <th>Rem</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="myOrdersBody">
+                  <tr><td colspan="5" class="empty-cell">No active tenders</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- TAB 2: LIVE DISPATCHES -->
+          <div class="drawer-pane" id="pane-dispatches">
+            <div class="dispatches-scroll">
+              <table class="v2-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Initiator</th>
+                    <th>Rate</th>
+                    <th>Trucks</th>
+                  </tr>
+                </thead>
+                <tbody id="tradesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- TAB 3: ENGINE & DISRUPTOR PIPELINE -->
+          <div class="drawer-pane" id="pane-engine">
+            <div class="engine-pane-inner">
+              <div class="pipeline-head">
+                <span>LMAX DISRUPTOR PIPELINE</span>
+                <span class="mono muted" id="rbCapLabel">65,536 SLOTS</span>
+              </div>
+              <div class="pipeline-flow">
+                <div class="pnode">
+                  <span class="pn-lbl">INGRESS</span>
+                  <span class="pn-val mono" id="rbWriteSeq">0</span>
+                </div>
+                <span class="parrow">→</span>
+                <div class="pnode">
+                  <span class="pn-lbl">WAL</span>
+                  <span class="pn-val mono" id="rbWalSeq">0</span>
+                </div>
+                <span class="parrow">→</span>
+                <div class="pnode">
+                  <span class="pn-lbl">MATCH</span>
+                  <span class="pn-val mono" id="rbMatchSeq">0</span>
+                </div>
+                <span class="parrow">→</span>
+                <div class="pnode">
+                  <span class="pn-lbl">PUBLISH</span>
+                  <span class="pn-val mono" id="rbPubSeq">0</span>
+                </div>
+              </div>
+              <div class="pipeline-sub mono">
+                <span>HWM: <b id="rbHwm">0</b></span>
+                <span>Backpressure: <b id="rbBackpressure">0</b></span>
+                <span>Open Book: <b id="kpiOpenOrders">0</b></span>
+              </div>
+
+              <div class="pipeline-head" style="margin-top:8px">
+                <span>MATCH LATENCY DISTRIBUTION</span>
+                <span class="mono muted" id="latSummary">p50: -- | p99: --</span>
+              </div>
+              <div class="lat-canvas-wrap">
+                <canvas id="latencyCanvas"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Bottom Cryptographic WAL & Crash-Recovery Proof Bar -->
+    <footer class="v2-wal-bar" id="walBarWrap">
+      <div class="wb-item">
+        <span class="wb-lbl">BINARY WAL</span>
+        <span class="wb-val mono" id="walStatusVal">ACTIVE • CRC32 VERIFIED</span>
+      </div>
+      <div class="wb-item">
+        <span class="wb-lbl">LOG COMMITTED</span>
+        <span class="wb-val mono" id="walSizeVal">0 records (0 KB)</span>
+      </div>
+      <div class="wb-item">
+        <span class="wb-lbl">PRE-CRASH SHA-256</span>
+        <span class="wb-val mono" id="walPreHash">--</span>
+      </div>
+      <div class="wb-item">
+        <span class="wb-lbl">POST-REPLAY SHA-256</span>
+        <span class="wb-val mono" id="walPostHash">--</span>
+      </div>
+      <div class="wb-proof" id="walProofBadge">
+        <span class="wb-lbl">DETERMINISTIC RECOVERY PROOF</span>
+        <span class="wb-val mono" id="walProofText">READY FOR CHAOS TEST</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Glassmorphic Quick Guide Modal -->
+  <div class="guide-backdrop hidden" id="guideModal" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="guide-dialog">
+      <div class="guide-header">
+        <div>
+          <div class="guide-eyebrow mono">4-STEP LIVE WALKTHROUGH</div>
+          <h2 id="guideTitle">How to Operate Meridian Freight</h2>
+        </div>
+        <button type="button" class="guide-close" id="btnCloseGuide" aria-label="Close guide">✕</button>
+      </div>
+
+      <p class="guide-intro">
+        This is a real-time freight spot exchange matching <strong>Shipper Load Bids</strong> (green)
+        with <strong>Carrier Truck Asks</strong> (red) on a single-threaded Red-Black Tree + LMAX Ring Buffer engine.
+      </p>
+
+      <div class="guide-steps">
+        <div class="gstep">
+          <div class="gstep-num mono">01</div>
+          <div class="gstep-body">
+            <h3>Switch Corridors &amp; Watch Live Dispatches</h3>
+            <p>Click <strong>CAI → ALX</strong>, <strong>RUH → JED</strong>, or <strong>DXB → DAM</strong> in the top bar (or click any glowing arc on the map). Moving chevrons represent real matched truckloads; toggle <strong>Sim</strong> (bottom-right of map) to pause bots anytime.</p>
+          </div>
+        </div>
+
+        <div class="gstep">
+          <div class="gstep-num mono">02</div>
+          <div class="gstep-body">
+            <h3>Post &amp; Cancel a Tender on the L2 Ladder</h3>
+            <p>Click any red or green price row on the <strong>L2 Spot Rate Ladder</strong> to auto-fill your rate. Pick <strong>POST LOAD (BID)</strong> or <strong>POST TRUCK (ASK)</strong>, choose <strong>LIMIT / MARKET / FOK / POST-ONLY</strong>, and submit. Resting tenders appear below for instant <strong>O(1) Cancel</strong>.</p>
+          </div>
+        </div>
+
+        <div class="gstep">
+          <div class="gstep-num mono">03</div>
+          <div class="gstep-body">
+            <h3>Stress-Test Speed: Naive Race &amp; 25k Burst</h3>
+            <p>Use the bottom-right map dock: click <strong>⚔ Naive Race</strong> to race our Red-Black Tree + Intrusive DLL against a sorted-array book on identical orders, or click <strong>🔥 25k Burst</strong> to flood the Disruptor Ring Buffer and binary WAL.</p>
+          </div>
+        </div>
+
+        <div class="gstep">
+          <div class="gstep-num mono">04</div>
+          <div class="gstep-body">
+            <h3>Prove Crash Safety: Kill Server &amp; Replay WAL</h3>
+            <p>Click the red <strong>⚡ Kill &amp; Replay WAL</strong> button in the top-right. It fires an OS <code>SIGKILL</code> at the engine child process, boots a fresh process, replays the 48-byte CRC32 WAL, and confirms an exact <strong>SHA-256 VERIFIED MATCH ✓</strong> in the bottom bar.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="guide-footer">
+        <span class="mono muted">Press <kbd>Esc</kbd> or click outside to close</span>
+        <button type="button" class="pill-btn danger-soft" id="btnGotItGuide" style="background:rgba(56,189,248,0.16);border-color:rgba(56,189,248,0.45);color:#7dd3fc;">
+          Got it — Back to Terminal
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

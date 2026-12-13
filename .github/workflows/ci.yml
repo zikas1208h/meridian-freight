@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run unit and invariant tests
+        run: npm test
+
+      - name: Run single-core matching engine benchmark
+        run: npm run bench
+
+      - name: Run end-to-end HTTP + WebSocket load benchmark
+        run: npm run bench:e2e

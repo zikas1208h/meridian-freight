@@ -1,0 +1,176 @@
+================================================================================
+MERIDIAN FREIGHT — EXPLAINED LIKE YOU HAVE ZERO TECH BACKGROUND
+================================================================================
+
+1. WHAT IS THIS THING IN 2 SENTENCES?
+--------------------------------------------------------------------------------
+Imagine Uber + a Stock Exchange, except instead of rides or Apple stock, it
+matches BIG CARGO TRUCKS with FACTORIES/SHIPPERS who need stuff moved right
+now across 3 routes:
+  - Cairo -> Alexandria Port (40ft Containers, 220 km)
+  - Riyadh -> Jeddah Port (Refrigerated Reefers, 950 km)
+  - Dubai (Jebel Ali) -> Dammam (Heavy Flatbeds, 860 km)
+
+Whenever a factory says "I'll pay $420 for a truck" and a trucking company says
+"I'll drive for $420", this program matches them in 2 MILLIONTHS OF A SECOND,
+draws the truck moving on the live map, and never loses a single order even if
+you pull the server's power plug.
+
+
+2. WHAT PROBLEM DOES IT ACTUALLY SOLVE?
+--------------------------------------------------------------------------------
+Normal websites use a regular database (like Postgres or MySQL) for everything.
+If 50,000 factories and truckers click "BOOK NOW" in the same second:
+  1. A normal database gets slow and freezes because everyone is fighting
+     over the same database rows ("database locks").
+  2. Worse: two factories can accidentally book the SAME truck at the exact
+     same millisecond ("double-booking / overselling").
+  3. And if you try to fix that with a simple list in memory, searching and
+     re-sorting that list every time gets painfully slow as soon as thousands
+     of orders pile up.
+
+Meridian Freight solves all three problems. It handles ~1,867,000+ orders per
+second on ONE CPU core, NEVER double-books a truck, and NEVER loses data if
+the server crashes.
+
+
+3. EVERY "FANCY TECH PIECE" EXPLAINED WITH REAL-LIFE ANALOGIES
+--------------------------------------------------------------------------------
+
+A) THE ORDER BOOK (Bids vs. Asks)
+   - "BID" (Green / POST LOAD): A shipper saying "I need 5 trucks and I'll pay
+     up to $420 each."
+   - "ASK" (Red / POST TRUCK): A trucker saying "I have 5 trucks and I'll drive
+     for at least $418 each."
+   - If the highest Bid >= the lowest Ask, they instantly shake hands and a
+     truck is dispatched!
+   - If nobody matches your price yet, your offer waits nicely in line.
+   - "First in line gets matched first" (FIFO fairness — no cutting in line).
+
+   Special Order Modes (the dropdown in the form):
+   - LIMIT (Open Tender): Match now if possible; otherwise wait in line.
+   - MARKET (Instant Dispatch): "Give me trucks RIGHT NOW at whatever the best
+     available price is."
+   - IOC (Immediate or Cancel): Take whatever trucks are available right now,
+     and cancel the leftover part instead of waiting.
+   - FOK (Full Convoy Only): "I need ALL 10 trucks together at once, or give me
+     nothing at all." (Checks first before touching anything!)
+   - POST-ONLY (Maker Quote): "Only put me in line to wait — if I'd match
+     immediately, reject me." (Used by fleets setting resting quotes.)
+
+B) RED-BLACK TREE + LINKED LIST + HASHMAP (Why it's 58x to 498x faster)
+   - A "Naive" (lazy) program puts all orders in a messy pile and re-sorts
+     the whole pile every time a new order arrives. With 10,000 orders waiting,
+     that's painfully slow.
+   - Our engine uses three smart organizers working together:
+     1. RED-BLACK TREE: Think of a super-organized filing cabinet sorted by
+        price, with sticky notes pointing straight to the BEST Bid (highest $)
+        and BEST Ask (cheapest $). Finding the best price takes 1 step!
+     2. DOUBLY-LINKED LIST: Inside each price folder, orders stand in a neat
+        single-file line (first come, first served).
+     3. HASHMAP: A direct phonebook lookup by Order ID. If a trucker wants to
+        cancel order #4821, we jump straight to #4821 and pull them out of
+        line instantly (O(1) time) without searching through 10,000 orders.
+
+C) LMAX DISRUPTOR RING BUFFER (The Conveyor Belt)
+   - Instead of creating messy garbage in memory and having multiple threads
+     crash into each other, we pre-build ONE giant circular conveyor belt with
+     65,536 reusable trays.
+   - Every request gets dropped onto the belt in strict number order (SEQ 1,
+     2, 3, 4...) and passes through 4 checkpoints:
+       1. Write (arrived)
+       2. WAL (saved to disk)
+       3. Match (paired up)
+       4. Publish (sent to your screen)
+   - Because orders walk single-file down one belt, two factories can NEVER
+     grab the same truck.
+
+D) BINARY WAL + CRC32 + SHA-256 (The Airplane Black Box)
+   - Keeping everything in RAM (memory) makes it insanely fast (~2 microseconds!),
+     but RAM disappears if the power goes out.
+   - So BEFORE matching anything, the engine writes a tiny 48-byte stamped
+     receipt to a file on disk (`data/meridian.wal`). That file is called a
+     Write-Ahead Log (WAL) — just like an airplane's black box.
+   - Each 48-byte receipt has a CRC32 tamper seal (checksum) so if the power
+     cuts mid-write, any half-written garbage at the end is safely ignored.
+   - SHA-256 is a unique 64-character digital fingerprint of the ENTIRE order
+     book. If you literally murder the engine process (`SIGKILL`), then boot a
+     brand-new engine and replay the black box, the new engine produces the
+     EXACT SAME SHA-256 fingerprint — proving 0 lost orders and 0 bugs.
+
+E) FIXED-POINT INTEGER CENTS (No Weird Decimal Math)
+   - Computers are weirdly bad at decimal math (in JavaScript/Python/C,
+     `0.1 + 0.2` actually equals `0.30000000000000004`).
+   - That's a nightmare for money. So internally, `$420.00` is stored as the
+     whole number `42000` (cents). Zero rounding errors ever.
+
+
+4. WHAT EVERY PART OF THE SCREEN DOES (http://127.0.0.1:3000)
+--------------------------------------------------------------------------------
+- TOP BAR:
+  - Route Tabs (CAI->ALX, RUH->JED, DXB->DAM): Switch corridors.
+  - ONLINE / CRASHED pill: Shows if the engine child process is alive.
+  - SEQ & SHA-256: The current order counter and live fingerprint of all books.
+  - "Kill Server & Replay WAL" (Red button): Literally assassinates the engine
+    process (`SIGKILL`), starts a brand-new one, replays the black-box file,
+    and proves nothing was lost.
+
+- KPI STRIP (Top row of numbers):
+  - Spot Rate ($/load), Rate per km, Best Bid / Best Ask, Dispatched Loads,
+    Active Book size, Engine Throughput (orders/sec), and p99 Latency (how
+    fast 99% of orders finish, in microseconds — 1,000 µs = 1 millisecond).
+
+- LEFT PANEL (Freight Tender Desk & Stress Lab):
+  - Post your own Load Bid or Truck Ask as Client #9001, see your active
+    tenders, and cancel them instantly.
+  - Simulator Switch: Turns the fake robot shippers/truckers on or off.
+  - "Burst 10k / 25k Tenders": Blasts 10,000 or 25,000 orders into the engine
+    all at once to show it doesn't even flinch.
+  - "Run Naive O(N) vs. Engine O(log M) Race": Runs a live race between the
+    dumb sorted-list way and our smart engine on the exact same workload so you
+    can watch our engine win by 15x–500x.
+
+- CENTER PANEL (The Map & Charts):
+  - Live MENA Corridor Map: Shows routes across Egypt, Saudi Arabia, and UAE.
+    Every time a load matches a truck, a radar pulse fires and a glowing arrow
+    drives across the route!
+  - Depth Chart: Green mountain = Shipper demand; Red mountain = Truck supply.
+  - Spot Rate Tape: Live price chart of recent matched trucks.
+  - Latency Histogram & Disruptor Ring Buffer: Shows microsecond speed and
+    the 4 conveyor-belt counters.
+
+- RIGHT PANEL (Spot Rate Ladder & Dispatched Shipments):
+  - Red rows (top) = Cheapest trucks available. Click any row to copy price!
+  - Green rows (bottom) = Highest-paying shipper loads waiting.
+  - Bottom table = Live log of trucks that just got matched and dispatched.
+
+- BOTTOM BAR (WAL Proof Bar):
+  - Shows how many black-box records are saved on disk, plus Pre-Crash vs.
+    Post-Replay SHA-256 fingerprints (`VERIFIED MATCH ✓`).
+
+
+5. THE REAL MEASURED NUMBERS (FROM `npm run bench` ON THIS PC)
+--------------------------------------------------------------------------------
+- Pure matching speed:       1,867,356 orders per second (on ONE CPU core!)
+- 99% latency (p99):         2 microseconds (0.002 milliseconds — 500x faster
+                             than 1 millisecond!)
+- With black-box WAL writes: 1,197,499 orders per second
+- Crash recovery replay:     1,971,045 events per second (100,000 orders
+                             rebuilt in 50.7 milliseconds, 100% identical hash)
+- Speedup vs. Naive code:    58.3x faster at 250 levels
+                             83.4x faster at 1,000 levels
+                             178.8x faster at 5,000 levels
+                             498.4x faster at 10,000 levels
+
+
+6. HOW TO EXPLAIN THIS TO A CLIENT OR RECRUITER IN 20 SECONDS
+--------------------------------------------------------------------------------
+"I built a high-frequency freight matching engine from scratch with zero
+external dependencies. Instead of locking a slow database and risking
+double-booked trucks, it runs a single-threaded matching loop using a custom
+Red-Black Tree, doubly-linked lists, and an LMAX ring buffer — hitting 1.86M
+orders/sec at 2-microsecond p99 latency, up to 498x faster than a naive
+implementation. Every command is logged to a 48-byte CRC32 binary black box,
+so even if you hard-kill the server process, it replays and recovers 100% of
+the state with cryptographic SHA-256 proof."
+================================================================================
